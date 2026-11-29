@@ -8,6 +8,10 @@ import { tryReloadOnceForStaleBuild } from './utils/chunkReloadRecovery.js';
 import { startShippedBuildVersionWatcher } from './utils/shippedBuildVersionWatcher.js';
 import { tryRedirectToSystemBrowser } from './utils/inAppBrowserEscape.js';
 import { exposePerfBaselineOnWindow } from './utils/perfBaseline.js';
+import { installSessionFetch } from './utils/authSession.js';
+
+// 서버 API 호출에 세션 토큰 부착 (앱 코드의 첫 fetch보다 먼저)
+installSessionFetch();
 
 // 배포 직후 오래된 탭: 서버 build-version 과 불일치 시 전체 새로고침(근본) + 청크 실패 시 1회 복구(보조)
 if (typeof window !== 'undefined') {

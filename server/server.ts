@@ -324,6 +324,7 @@ const TIMEOUT_RESET_WINDOW_MS = 60000; // 1분 내 타임아웃이 연속 발생
 
 import { computeLiveGameBroadcastSignature } from './utils/liveGameBroadcastSignature.js';
 import { registerPaymentRoutes } from './routes/paymentRoutes.js';
+import { createSessionAuthMiddleware, createSessionIssueMiddleware } from './authSession.js';
 
 /** 게임 변경 감지용 경량 시그니처 (전체 JSON 직렬화 대체, MainLoop 경량화) */
 function getGameSignature(g: types.LiveGameSession): string {
@@ -952,6 +953,10 @@ export function createApp(serverRef: ServerRef, dbInitializedRef?: DbInitialized
     app.use(express.json({ limit: '10mb' }) as any);
 
     app.use(express.urlencoded({ extended: true, limit: '10mb' }) as any);
+
+    // 세션 토큰: 로그인 응답에 발급, 보호 경로에서 검증 (요청의 userId는 신뢰하지 않음)
+    app.use(createSessionIssueMiddleware());
+    app.use(createSessionAuthMiddleware());
 
     // Payletter 결제 라우트 (주문 생성·콜백·리턴·상태 조회)
     registerPaymentRoutes(app);

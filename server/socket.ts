@@ -15,6 +15,7 @@ import { getLiveGameHumanParticipantIds } from './utils/liveGameParticipants.js'
 import { setUserStatusPreservingLobbyChannel } from './utils/lobbyChannelAssign.js';
 import { UserStatus } from '../types/enums.js';
 import { isValidLobbyChannel } from '../shared/constants/lobbyChannel.js';
+import { verifySessionToken } from './authSession.js';
 
 const pendingPvpDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -325,6 +326,12 @@ export const createWebSocketServer = (server: Server) => {
                 }
                 if (message.type === 'AUTH' && message.userId) {
                     const uid = message.userId as string;
+                    if (verifySessionToken(message.sessionToken) !== uid) {
+                        if (ws.readyState === WebSocket.OPEN) {
+                            ws.send(JSON.stringify({ type: 'AUTH_FAILED', payload: { code: 'SESSION_REQUIRED' } }));
+                        }
+                        return;
+                    }
                     touchUserConnectionFromWebSocket(uid);
                     cancelPendingPvpDisconnect(uid);
                     clearPendingPairWaitingRoomLeave(uid);

@@ -27,6 +27,7 @@ import {
 } from '../utils/appUtils.js';
 import { DEFAULT_CLAIMED_MILESTONES } from '../utils/questProgressCap.js';
 import { getApiUrl, getWebSocketUrlFor } from '../utils/apiConfig.js';
+import { clearSessionToken, getSessionToken } from '../utils/authSession.js';
 import { 
     DAILY_MILESTONE_THRESHOLDS,
     WEEKLY_MILESTONE_THRESHOLDS,
@@ -4108,6 +4109,7 @@ export const useApp = () => {
             sessionStorage.setItem('currentUser', JSON.stringify(currentUser));
         } else {
             sessionStorage.removeItem('currentUser');
+            clearSessionToken();
         }
     }, [currentUser]);
 
@@ -10383,7 +10385,7 @@ export const useApp = () => {
                     // 서버에 userId 전송 (대역폭 최적화를 위해 게임 참가자에게만 메시지 전송)
                     if (currentUser?.id && ws && ws.readyState === WebSocket.OPEN) {
                         try {
-                            ws.send(JSON.stringify({ type: 'AUTH', userId: currentUser.id }));
+                            ws.send(JSON.stringify({ type: 'AUTH', userId: currentUser.id, sessionToken: getSessionToken() }));
                         } catch (e) {
                             console.error('[WebSocket] Failed to send AUTH message:', e);
                         }

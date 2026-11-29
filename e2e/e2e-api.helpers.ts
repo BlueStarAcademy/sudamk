@@ -60,6 +60,9 @@ async function probeE2eFeatureRoutes(request: APIRequestContext): Promise<void> 
     }
 }
 
+/** loginViaApi로 받은 세션 토큰 (userId → token). /api/action 호출에 사용 */
+const e2eSessionTokens = new Map<string, string>();
+
 export type E2eApiLoginResult = {
     userId: string;
     activeGameId: string | null;
@@ -89,11 +92,13 @@ export async function loginViaApi(
     const body = (await loginRes.json()) as {
         user?: { id?: string };
         activeGame?: { id?: string } | null;
+        sessionToken?: string;
     };
     const userId = body.user?.id;
     if (!userId) {
         throw new Error(`E2E API login missing user id for ${username}`);
     }
+    if (body.sessionToken) e2eSessionTokens.set(userId, body.sessionToken);
     return {
         userId,
         activeGameId: body.activeGame?.id ?? null,
@@ -107,8 +112,10 @@ export async function postGameAction(
     payload: Record<string, unknown> = {},
 ): Promise<E2eApiActionResult> {
     const api = e2eApiBaseUrl();
+    const token = e2eSessionTokens.get(userId);
     const actionRes = await request.post(`${api}/api/action`, {
         data: { userId, type, payload },
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     const body = (await actionRes.json().catch(() => ({}))) as E2eApiActionResult;
     if (!actionRes.ok()) {
