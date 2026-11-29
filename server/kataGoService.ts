@@ -6,6 +6,7 @@ import { LiveGameSession, AnalysisResult, Player, Point, RecommendedMove } from 
 import { getStoneCapturePointValueForScoring } from '../shared/utils/scoringStonePoints.js';
 import { prepareChessGoSessionForScoring } from '../shared/utils/chessGoRules.js';
 import { getGongbaeEmptyPointKeys } from '../shared/utils/koreanTerritoryFromBoard.js';
+import { isKataServerV2AnalysisEnabled, queryKataServerV2Analysis } from './kataServerService.js';
 import * as types from '../types/index.js';
 import { fileURLToPath } from 'url';
 import https from 'https';
@@ -1141,9 +1142,22 @@ export const analyzeGame = async (
         }
         
         let response: any;
-        
-        // HTTP API를 사용하는 경우
-        if (USE_HTTP_API) {
+
+        // KataServer v2(/v2/analysis) 우선. 실패하면 아래 기존 경로(KATAGO_API_URL·로컬 프로세스)로 넘어간다.
+        if (isKataServerV2AnalysisEnabled()) {
+            const startTime = Date.now();
+            try {
+                response = await queryKataServerV2Analysis(query, httpTransportOpts.timeoutMs);
+                console.log(`[KataGo] KataServer v2 분석 소요: ${((Date.now() - startTime) / 1000).toFixed(2)}초`);
+            } catch (v2Error: any) {
+                console.error(`[KataGo] KataServer v2 analysis failed, falling back: ${v2Error?.message ?? v2Error}`);
+                response = undefined;
+            }
+        }
+
+        if (response) {
+            // KataServer v2 결과 사용
+        } else if (USE_HTTP_API) {
             if (!KATAGO_API_URL) {
                 console.error(`[KataGo] ERROR: KATAGO_API_URL is not configured!`);
                 throw new Error('KATAGO_API_URL is not configured. Please set KATAGO_API_URL environment variable.');

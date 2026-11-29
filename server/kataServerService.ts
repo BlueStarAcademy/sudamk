@@ -544,3 +544,76 @@ export async function probeKataServerConnection(): Promise<{
         clearTimeout(timeoutId);
     }
 }
+
+/** 계가·분석용 KataGo 쿼리를 KataServer `POST /v2/analysis`로 보낼지 (KATA_SERVER_URL 필요, KATA_SERVER_V2_ANALYSIS=0이면 끔) */
+export function isKataServerV2AnalysisEnabled(): boolean {
+    return !!getKataServerUrl() && process.env.KATA_SERVER_V2_ANALYSIS?.trim() !== '0';
+}
+
+/**
+ * KataGo 분석 쿼리(includeOwnership/includePolicy 형식)를 `/v2/analysis`로 보내고,
+ * 응답 배열의 마지막 국면 원소(KataGo 원본 rootInfo·moveInfos·ownership)를 돌려준다.
+ */
+export async function queryKataServerV2Analysis(query: Record<string, any>, timeoutMs: number): Promise<any> {
+    const kataServerUrl = getKataServerUrl();
+    if (!kataServerUrl) {
+        throw new Error('KATA_SERVER_URL is not set');
+    }
+    const include: string[] = [];
+    if (query.includeOwnership) include.push('ownership');
+    if (query.includePolicy) include.push('policy');
+    const body: Record<string, unknown> = {
+        model: 'ai',
+        id: query.id,
+        boardXSize: query.boardXSize,
+        boardYSize: query.boardYSize,
+        rules: query.rules,
+        komi: query.komi,
+        moves: query.moves ?? [],
+        include,
+    };
+    if (Array.isArray(query.initialStones) && query.initialStones.length > 0) body.initialStones = query.initialStones;
+    if (query.initialPlayer) body.initialPlayer = query.initialPlayer;
+    if (query.maxVisits) body.maxVisits = query.maxVisits;
+    if (query.overrideSettings) body.overrideSettings = query.overrideSettings;
+    // v2는 null 값과 알 수 없는 필드를 400으로 거부한다
+    for (const k of Object.keys(body)) {
+        if (body[k] === undefined || body[k] === null) delete body[k];
+    }
+
+    const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+    };
+    const kataServerKey = getKataServerKey();
+    if (kataServerKey) {
+        headers.Authorization = `key ${kataServerKey}`;
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(`${kataServerUrl}/v2/analysis`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        });
+        if (!response.ok) {
+            const text = await response.text().catch(() => '');
+            throw new Error(`KataServer /v2/analysis error: ${response.status} - ${text.slice(0, 500)}`);
+        }
+        const data = (await response.json()) as any[];
+        const last = Array.isArray(data) ? data[data.length - 1] : null;
+        if (!last?.rootInfo) {
+            throw new Error('KataServer /v2/analysis response missing rootInfo');
+        }
+        return last;
+    } catch (err: any) {
+        if (err?.name === 'AbortError') {
+            throw new Error(`KataServer /v2/analysis timeout (${timeoutMs}ms)`);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
