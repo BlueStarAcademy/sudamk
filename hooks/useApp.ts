@@ -89,7 +89,7 @@ import {
     type ArenaEntranceKey,
 } from '../constants/arenaEntrance.js';
 import { translateArenaEntranceClosed, tx } from '../shared/i18n/runtimeText.js';
-import { shouldSuppressKoPlaceStoneClientError, isGameAlreadyStartedError, isBaseStoneColorChoiceBenignError, isInsufficientActionPointsServerError, isGameNotFoundServerError, isGameAlreadyEndedServerError, isInventoryFullServerError } from '../shared/utils/serverErrorMatch.js';
+import { shouldSuppressKoPlaceStoneClientError, isBenignPlaceStoneRaceError, isGameAlreadyStartedError, isBaseStoneColorChoiceBenignError, isInsufficientActionPointsServerError, isGameNotFoundServerError, isGameAlreadyEndedServerError, isInventoryFullServerError } from '../shared/utils/serverErrorMatch.js';
 import { PAIR_HATCHERY_PET_INVENTORY_FULL_MESSAGE } from '../shared/constants/pairHatchery.js';
 import { isSyntheticOnlineUserId } from '../shared/utils/syntheticOnlineUserIds.js';
 import {
@@ -2052,7 +2052,7 @@ function augmentPveRejoinWithSessionStorage(merged: LiveGameSession): LiveGameSe
 /** PLACE_STONE 패(코) 불가 — Game 전광판으로 안내하므로 전역 에러 모달은 생략 */
 function shouldSuppressModalForKoPlaceStone(action: ServerAction, errorMessage: string): boolean {
     if (action.type !== 'PLACE_STONE') return false;
-    return shouldSuppressKoPlaceStoneClientError(errorMessage);
+    return isBenignPlaceStoneRaceError(errorMessage);
 }
 
 /**
@@ -4976,9 +4976,9 @@ export const useApp = () => {
                 if (!game || game.gameStatus === 'ended' || game.gameStatus === 'no_contest' || game.gameStatus === 'scoring') return currentGames;
 
                 const usesChessGo = sessionUsesChessGo(game);
-                if (!game.isAiGame && !isSessionSingleOrTower(game)) {
-                    pvpPlaceStoneRevertRef.current[gameId] = JSON.parse(JSON.stringify(game)) as LiveGameSession;
-                } else if (usesChessGo) {
+                // AI 대국도 스냅샷을 남겨 PLACE_STONE 400 시 낙관 보드·턴을 되돌린다.
+                // (미저장 시 봇 돌/차례가 꼬인 채 동기화 오류처럼 보인다)
+                if (!isSessionSingleOrTower(game) || usesChessGo) {
                     pvpPlaceStoneRevertRef.current[gameId] = JSON.parse(JSON.stringify(game)) as LiveGameSession;
                 }
 
@@ -7137,8 +7137,22 @@ export const useApp = () => {
                             }
                         }
                     }
-                    if (!baseStoneColorSubmitBenign400 && !pairTrainingClaimAlreadyClaimedBenign400) {
+                    const placeStoneRaceBenign400 =
+                        action.type === 'PLACE_STONE' &&
+                        res.status === 400 &&
+                        typeof errorMessage === 'string' &&
+                        isBenignPlaceStoneRaceError(errorMessage);
+                    if (
+                        !baseStoneColorSubmitBenign400 &&
+                        !pairTrainingClaimAlreadyClaimedBenign400 &&
+                        !placeStoneRaceBenign400
+                    ) {
                         console.error(`[handleAction] ${action.type} - HTTP ${res.status} error:`, errorData);
+                    } else if (placeStoneRaceBenign400 && import.meta.env.DEV) {
+                        console.debug(
+                            `[handleAction] PLACE_STONE benign race HTTP 400 (will resync):`,
+                            errorMessage,
+                        );
                     }
                     // 탑/싱글 종료가 정산 후 후처리에서 실패해도 summary를 동기화해 결과 모달이 뜨게 함
                     const endGameAlreadyRetried = Boolean(
