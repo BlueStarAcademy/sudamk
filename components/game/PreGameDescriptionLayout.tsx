@@ -814,7 +814,7 @@ export function PreGameFeatureStrip({ session }: { session: LiveGameSession }) {
     add('/images/simbols/simbolp1.webp', tx('game:preGame.dice'));
   }
   if (mode === GameMode.Omok || mode === GameMode.Ttamok) {
-    add('/images/simbols/simbolp2.webp', tx('game:preGame.omok'));
+    add('/images/simbols/simbolp4.webp', tx('game:preGame.omok'));
   }
   if (mode === GameMode.Alkkagi) {
     add('/images/simbols/simbolp5.webp', tx('game:preGame.alkkagi'));
@@ -823,7 +823,7 @@ export function PreGameFeatureStrip({ session }: { session: LiveGameSession }) {
     add('/images/simbols/simbolp6.webp', tx('game:preGame.curling'));
   }
   if (mode === GameMode.Thief) {
-    add('/images/simbols/simbolp4.webp', tx('game:preGame.thiefPolice'));
+    add('/images/simbols/simbolp2.webp', tx('game:preGame.thiefPolice'));
   }
 
   if (items.length === 0) {

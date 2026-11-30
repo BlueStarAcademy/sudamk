@@ -1249,7 +1249,7 @@ export function getPreGameSummaryFour(
       loseGoal: pg('omokLose', { defaultValue: '상대가 먼저 5목을 완성하면 패배' }),
       scoreFactors: pg('factorOmok', { defaultValue: '목(승부) — 집 계산 없음' }),
       timeRules: pgNone(),
-      specialHighlights: [{ img: '/images/simbols/simbolp2.webp', text: pgJoin([f33, fo]) }],
+      specialHighlights: [{ img: '/images/simbols/simbolp4.webp', text: pgJoin([f33, fo]) }],
       items: pgNone(),
       itemSlots: [],
     };
@@ -1275,7 +1275,7 @@ export function getPreGameSummaryFour(
       scoreFactors: pg('factorTtamok', { defaultValue: '목 승리 또는 따내기 점수' }),
       timeRules: pgNone(),
       specialHighlights: [
-        { img: '/images/simbols/simbolp2.webp', text: pgJoin([f33, fo]) },
+        { img: '/images/simbols/simbolp4.webp', text: pgJoin([f33, fo]) },
         {
           img: '/images/simbols/simbol2.webp',
           text: pg('ttamokHighlightCapture', {
@@ -1323,7 +1323,7 @@ export function getPreGameSummaryFour(
       timeRules: pgNone(),
       specialHighlights: [
         {
-          img: '/images/simbols/simbolp4.webp',
+          img: '/images/simbols/simbolp2.webp',
           text: pg('thiefHighlightRoles', { defaultValue: '도둑(흑)·경찰(백) 역할 교대' }),
         },
       ],
