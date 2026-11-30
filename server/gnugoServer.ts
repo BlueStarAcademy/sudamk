@@ -151,8 +151,17 @@ const startServer = async () => {
             console.log(`[GnuGo Server] Move endpoint: http://0.0.0.0:${PORT}/api/gnugo/move`);
             console.log(`[GnuGo Server] ========================================`);
             
-            // GnuGo 초기화는 서버 리스닝 후 비동기로 처리
+            // GnuGo는 프로덕션에서 미사용. Railway에서는 이 서비스를 삭제하세요.
+            // 실수로 남아 있어도 기본적으로 엔진 풀을 올리지 않아 RAM을 쓰지 않습니다.
             setImmediate(async () => {
+                const allow =
+                    String(process.env.GNUGO_ALLOW_START || '').toLowerCase() === 'true';
+                if (!allow) {
+                    console.warn(
+                        '[GnuGo Server] Engine pool NOT started (GNUGO_ALLOW_START!=true). Delete this Railway service to stop paying for the container.',
+                    );
+                    return;
+                }
                 try {
                     console.log('[GnuGo Server] Starting GnuGo initialization (non-blocking)...');
                     const { initializeGnuGo } = await import('./gnugoService.js');
@@ -161,7 +170,6 @@ const startServer = async () => {
                 } catch (error: any) {
                     console.error('[GnuGo Server] ⚠️ GnuGo initialization failed:', error?.message || error);
                     console.error('[GnuGo Server] Server will continue, but GnuGo may not be available');
-                    // 초기화 실패해도 서버는 계속 실행
                 }
             });
         });

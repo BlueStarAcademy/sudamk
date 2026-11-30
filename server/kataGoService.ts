@@ -52,9 +52,21 @@ const defaultKataGoPath = isRailwayLinux
     : path.resolve(PROJECT_ROOT, 'katago/katago.exe');  // Windows: .exe
 
 const KATAGO_PATH = process.env.KATAGO_PATH || defaultKataGoPath;
-const MODEL_PATH = process.env.KATAGO_MODEL_PATH || path.resolve(PROJECT_ROOT, 'katago/kata1-b28c512nbt-s9853922560-d5031756885.bin.gz');
+/** 계가용 기본 모델: b18c384 (구 b28c512 대비 RAM·기동 시간 대폭 절감, ownership 계가에 충분) */
+export const DEFAULT_KATAGO_MODEL_FILENAME =
+    'kata1-b18c384nbt-s9996604416-d4316597426.bin.gz';
+export const DEFAULT_KATAGO_MODEL_URL =
+    `https://media.katagotraining.org/uploaded/networks/models/kata1/${DEFAULT_KATAGO_MODEL_FILENAME}`;
+const MODEL_PATH =
+    process.env.KATAGO_MODEL_PATH ||
+    path.resolve(PROJECT_ROOT, 'katago', DEFAULT_KATAGO_MODEL_FILENAME);
 const CONFIG_PATH = path.resolve(__dirname, './temp_katago_config.cfg');
 const KATAGO_HOME_PATH = process.env.KATAGO_HOME_PATH || path.resolve(__dirname, './katago_home');
+/** 계가 요청이 없으면 엔진 프로세스를 내려 RAM을 비운다 (컨테이너는 유지 → Railway 콜드스타트 회피) */
+const KATAGO_IDLE_SHUTDOWN_MS = Math.max(
+    0,
+    parseInt(process.env.KATAGO_IDLE_SHUTDOWN_MS || (isRailway ? '180000' : '0'), 10) || 0,
+);
 
 // KataGo 설정 - 환경 변수로 조정 가능
 // 정확도는 유지하면서 속도만 올리기 위해, 기본값은 CPU 코어 수 기반으로 자동 산정합니다.
@@ -277,9 +289,69 @@ class KataGoManager {
     private stdoutBuffer = '';
     private isStarting = false;
     private readyPromise: Promise<void> | null = null;
+    private idleShutdownTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastActivityAt = 0;
 
     constructor() {
         // Eager start removed. Will be started lazily on first query.
+    }
+
+    public isProcessRunning(): boolean {
+        return !!this.process && !this.process.killed;
+    }
+
+    public getIsStarting(): boolean {
+        return this.isStarting;
+    }
+
+    private clearIdleShutdownTimer(): void {
+        if (this.idleShutdownTimer) {
+            clearTimeout(this.idleShutdownTimer);
+            this.idleShutdownTimer = null;
+        }
+    }
+
+    private touchActivity(): void {
+        this.lastActivityAt = Date.now();
+        this.clearIdleShutdownTimer();
+        if (KATAGO_IDLE_SHUTDOWN_MS <= 0) return;
+        this.idleShutdownTimer = setTimeout(() => {
+            if (this.pendingQueries.size > 0) {
+                this.touchActivity();
+                return;
+            }
+            console.log(
+                `[KataGo] Idle for ${KATAGO_IDLE_SHUTDOWN_MS}ms with no pending queries — stopping engine to free RAM`,
+            );
+            this.stop('idle-timeout');
+        }, KATAGO_IDLE_SHUTDOWN_MS);
+        // Node가 유휴 타이머만으로 프로세스를 붙잡지 않게 (컨테이너는 Express가 유지)
+        if (typeof this.idleShutdownTimer === 'object' && this.idleShutdownTimer && 'unref' in this.idleShutdownTimer) {
+            (this.idleShutdownTimer as NodeJS.Timeout).unref?.();
+        }
+    }
+
+    /** 엔진 프로세스를 내려 RAM을 반환한다. 다음 query/ensureStarted에서 다시 기동. */
+    public stop(reason = 'manual'): void {
+        this.clearIdleShutdownTimer();
+        const proc = this.process;
+        this.process = null;
+        this.isStarting = false;
+        this.readyPromise = null;
+        this.stdoutBuffer = '';
+        this.pendingQueries.forEach(({ reject, timeout }) => {
+            clearTimeout(timeout);
+            reject(new Error(`KataGo stopped (${reason}).`));
+        });
+        this.pendingQueries.clear();
+        if (proc && !proc.killed) {
+            try {
+                proc.kill('SIGTERM');
+            } catch (e: any) {
+                console.warn(`[KataGo] stop(${reason}) kill failed:`, e?.message || e);
+            }
+        }
+        console.log(`[KataGo] Engine stopped (${reason})`);
     }
 
     // 서버 시작 시 미리 초기화할 수 있도록 public 메서드로 변경
@@ -295,6 +367,7 @@ class KataGoManager {
         if (!this.process && !this.isStarting && !this.readyPromise) {
             try {
                 await this.start();
+                this.touchActivity();
             } catch (error: any) {
                 // 초기화 실패는 로그만 남기고 계속 진행 (KataGo 없이도 서버는 동작 가능)
                 console.error('[KataGo] Failed to start engine during initialization:', error.message);
@@ -324,7 +397,7 @@ class KataGoManager {
             // 프로젝트 루트의 katago 폴더 경로 (Windows와 Linux 모두 지원)
             const projectKatagoPathWin = path.resolve(PROJECT_ROOT, 'katago/katago.exe');
             const projectKatagoPathLinux = path.resolve(PROJECT_ROOT, 'katago/katago');
-            const projectModelPath = path.resolve(PROJECT_ROOT, 'katago/kata1-b28c512nbt-s9853922560-d5031756885.bin.gz');
+            const projectModelPath = path.resolve(PROJECT_ROOT, 'katago', DEFAULT_KATAGO_MODEL_FILENAME);
             
             // Railway Linux 환경에서는 Linux 경로 우선, 그 외에는 플랫폼에 따라 우선순위 결정
             const pathsToTry = [
@@ -366,8 +439,8 @@ class KataGoManager {
                 // 2. 프로젝트 루트의 katago 폴더 (가장 일반적인 위치)
                 projectModelPath,
                 // 3. 기타 대체 경로들
-                path.resolve(__dirname, '../katago/kata1-b28c512nbt-s9853922560-d5031756885.bin.gz'),
-                path.resolve(__dirname, '../../katago/kata1-b28c512nbt-s9853922560-d5031756885.bin.gz'),
+                path.resolve(__dirname, '../katago', DEFAULT_KATAGO_MODEL_FILENAME),
+                path.resolve(__dirname, '../../katago', DEFAULT_KATAGO_MODEL_FILENAME),
             ];
             
             // KataGo 실행 파일 찾기
@@ -499,12 +572,17 @@ class KataGoManager {
                     const preferredModelUrlFromEnv = (process.env.KATAGO_MODEL_URL || '').trim();
                     const preferredModelUrl = preferredModelUrlFromEnv !== ''
                         ? preferredModelUrlFromEnv
-                        : `https://media.katagotraining.org/uploaded/networks/models/kata1/${encodeURIComponent(modelFilename)}`;
+                        : DEFAULT_KATAGO_MODEL_URL;
+                    const allowLatestFallback =
+                        String(process.env.KATAGO_ALLOW_LATEST_NETWORK_FALLBACK || '').toLowerCase() === 'true';
 
                     (async () => {
                         const candidateUrls: string[] = [preferredModelUrl];
-                        const latestUrl = await fetchLatestNetworkUrl();
-                        if (latestUrl && !candidateUrls.includes(latestUrl)) candidateUrls.push(latestUrl);
+                        // 기본은 경량 고정 모델만 사용. Latest(대개 초대형)로 떨어지면 RAM 비용이 폭증한다.
+                        if (allowLatestFallback) {
+                            const latestUrl = await fetchLatestNetworkUrl();
+                            if (latestUrl && !candidateUrls.includes(latestUrl)) candidateUrls.push(latestUrl);
+                        }
 
                         let lastErr: any = null;
                         for (const url of candidateUrls) {
@@ -713,16 +791,29 @@ maxVisits = ${KATAGO_MAX_VISITS}
             return Promise.reject(new Error('KataGo stdin is not available.'));
         }
 
+        this.touchActivity();
+
         return new Promise((resolve, reject) => {
             const id = analysisQuery.id;
             
             const timeout = setTimeout(() => {
                 console.error(`[KataGo] Query ${id} timed out after 300 seconds.`);
                 this.pendingQueries.delete(id);
+                this.touchActivity();
                 reject(new Error(`KataGo query ${id} timed out after 300 seconds.`));
             }, 300000); // 300초(5분)로 증가 (계가에 더 많은 시간 필요)
             
-            this.pendingQueries.set(id, { resolve, reject, timeout });
+            this.pendingQueries.set(id, {
+                resolve: (value) => {
+                    this.touchActivity();
+                    resolve(value);
+                },
+                reject: (reason) => {
+                    this.touchActivity();
+                    reject(reason);
+                },
+                timeout,
+            });
             
             try {
                 const queryString = JSON.stringify(analysisQuery) + '\n';
@@ -731,6 +822,7 @@ maxVisits = ${KATAGO_MAX_VISITS}
                         console.error('[KataGo] Write to stdin error:', err);
                         clearTimeout(timeout);
                         this.pendingQueries.delete(id);
+                        this.touchActivity();
                         reject(err);
                     }
                 });
@@ -745,6 +837,7 @@ maxVisits = ${KATAGO_MAX_VISITS}
                 console.error('[KataGo] Error writing to stdin:', err);
                 clearTimeout(timeout);
                 this.pendingQueries.delete(id);
+                this.touchActivity();
                 reject(err);
             }
         });
@@ -817,6 +910,76 @@ export const initializeKataGo = async (): Promise<void> => {
         // 초기화 실패해도 서버는 계속 실행 (KataGo 없이도 서버는 동작 가능)
     }
 };
+
+/** KATAGO_API_URL(…/api/katago/analyze)에서 서비스 origin 추출 */
+export function resolveKataGoServiceOrigin(): string | null {
+    const raw = (KATAGO_API_URL || process.env.KATAGO_API_URL || '').trim();
+    if (!raw) return null;
+    try {
+        const withProto = raw.match(/^https?:\/\//) ? raw : `https://${raw}`;
+        return new URL(withProto).origin;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 계가 직전에 엔진을 미리 올린다.
+ * - 원격: POST /api/katago/warm (유휴로 내려간 프로세스를 기동)
+ * - 로컬: ensureStarted()
+ * 실패해도 본 계가를 막지 않는다.
+ */
+export async function requestKataGoEngineWarmup(options?: { timeoutMs?: number }): Promise<boolean> {
+    const timeoutMs = Math.max(500, options?.timeoutMs ?? 8000);
+    const origin = resolveKataGoServiceOrigin();
+    if (!origin) {
+        if (USE_HTTP_API) return false;
+        try {
+            await getKataGoManager().ensureStarted();
+            return true;
+        } catch (e: any) {
+            console.warn('[KataGo] Local warmup failed:', e?.message || e);
+            return false;
+        }
+    }
+
+    const warmUrl = `${origin}/api/katago/warm`;
+    return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            resolve(ok);
+        };
+        try {
+            const url = new URL(warmUrl);
+            const isHttps = url.protocol === 'https:';
+            const httpModule = isHttps ? https : http;
+            const req = httpModule.request(
+                url,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
+                    timeout: timeoutMs,
+                    agent: isHttps ? HTTPS_KEEPALIVE_AGENT : HTTP_KEEPALIVE_AGENT,
+                },
+                (res) => {
+                    res.resume();
+                    finish(!!res.statusCode && res.statusCode >= 200 && res.statusCode < 300);
+                },
+            );
+            req.on('timeout', () => {
+                req.destroy();
+                finish(false);
+            });
+            req.on('error', () => finish(false));
+            req.write('{}');
+            req.end();
+        } catch {
+            finish(false);
+        }
+    });
+}
 
 /** 계가 전용 KataGo 한도. 프리컴퓨트·REQUEST_SCORING·getGameResult 본 분석에 동일 적용 (옵션 누락 시 KATAGO_MAX_TIME_SEC 기본 20초가 들어가 체감 지연 발생 방지). */
 export function getScoringKataGoLimits(): { maxVisits: number; maxTimeSec: number } {

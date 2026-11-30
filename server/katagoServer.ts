@@ -35,6 +35,8 @@ app.get('/', (req, res) => {
         endpoints: {
             health: '/api/health',
             analyze: '/api/katago/analyze',
+            warm: '/api/katago/warm',
+            sleep: '/api/katago/sleep',
             move: '/move',
             status: '/api/katago/status'
         }
@@ -79,6 +81,61 @@ app.get('/api/health', async (req, res) => {
             error: error?.message || 'Unknown error',
             timestamp: new Date().toISOString()
         });
+    }
+});
+
+/**
+ * 계가 직전 프리웜: 유휴로 내려간 엔진을 미리 기동해 본 분석 대기를 줄인다.
+ * (모델 로드는 여기서 끝나므로 이후 /analyze는 곧바로 쿼리만 수행)
+ */
+app.post('/api/katago/warm', async (_req, res) => {
+    try {
+        const { getKataGoManager } = await import('./kataGoService.js');
+        const manager = getKataGoManager();
+        const alreadyRunning = typeof (manager as any).isProcessRunning === 'function'
+            ? (manager as any).isProcessRunning()
+            : !!(manager as any).process && !(manager as any).process.killed;
+        const start = Date.now();
+        if (typeof (manager as any).ensureStarted === 'function') {
+            await (manager as any).ensureStarted();
+        }
+        // 아주 작은 쿼리로 NN 초기화까지 끝낸다 (ownership 계가 첫 요청 지연 제거)
+        if (!alreadyRunning) {
+            await manager.query({
+                id: `warm-${Date.now()}`,
+                rules: 'korean',
+                komi: 6.5,
+                boardXSize: 9,
+                boardYSize: 9,
+                moves: [['B', 'pass'], ['W', 'pass']],
+                maxVisits: 1,
+                includePolicy: false,
+                includeOwnership: false,
+                overrideSettings: { maxTime: 0.5 },
+            });
+        }
+        res.json({
+            status: 'ready',
+            alreadyRunning,
+            elapsedMs: Date.now() - start,
+        });
+    } catch (error: any) {
+        console.error('[KataGo Server] /api/katago/warm failed:', error?.message || error);
+        res.status(503).json({ error: error?.message || 'warmup failed' });
+    }
+});
+
+/** 운영/비용 점검용: 엔진만 즉시 종료 (컨테이너·헬스체크는 유지) */
+app.post('/api/katago/sleep', async (_req, res) => {
+    try {
+        const { getKataGoManager } = await import('./kataGoService.js');
+        const manager = getKataGoManager();
+        if (typeof (manager as any).stop === 'function') {
+            (manager as any).stop('api-sleep');
+        }
+        res.json({ status: 'stopped' });
+    } catch (error: any) {
+        res.status(500).json({ error: error?.message || 'sleep failed' });
     }
 });
 
@@ -281,20 +338,27 @@ const startServer = async () => {
             console.log(`[KataGo Server] Analysis endpoint: http://0.0.0.0:${PORT}/api/katago/analyze`);
             console.log(`[KataGo Server] ========================================`);
             
-            // KataGo 초기화는 서버 리스닝 후 비동기로 처리
+            // 기본: 부팅 시 모델을 RAM에 올리지 않음 (유휴 RAM 비용 절감).
+            // 계가 직전 /api/katago/warm 또는 /analyze 첫 요청에서 기동한다.
+            // KATAGO_EAGER_START=true 이면 예전처럼 부팅 직후 로드.
             setImmediate(async () => {
+                const eager =
+                    String(process.env.KATAGO_EAGER_START || '').toLowerCase() === 'true';
+                if (!eager) {
+                    console.log(
+                        '[KataGo Server] Lazy start enabled (KATAGO_EAGER_START!=true). Engine loads on /warm or first /analyze.',
+                    );
+                    return;
+                }
                 try {
-                    console.log('[KataGo Server] Starting KataGo initialization (non-blocking)...');
+                    console.log('[KataGo Server] Starting KataGo initialization (eager, non-blocking)...');
                     const { initializeKataGo } = await import('./kataGoService.js');
                     await initializeKataGo();
                     console.log('[KataGo Server] ✅ KataGo initialization complete');
-
-                    // initialization 직후 warmup 1회 실행 (비동기, 실패해도 서버 유지)
                     await warmupKataGoOnce();
                 } catch (error: any) {
                     console.error('[KataGo Server] ⚠️ KataGo initialization failed:', error?.message || error);
                     console.error('[KataGo Server] Server will continue, but KataGo may not be available');
-                    // 초기화 실패해도 서버는 계속 실행
                 }
             });
         });

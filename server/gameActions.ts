@@ -1567,7 +1567,12 @@ export const handleAction = async (volatileState: VolatileState, action: ServerA
                 }
 
                 // KataGo를 사용한 계가 분석
-                const { analyzeGame, getScoringKataGoLimits } = await import('./kataGoService.js');
+                const { analyzeGame, getScoringKataGoLimits, requestKataGoEngineWarmup } = await import('./kataGoService.js');
+                try {
+                    await requestKataGoEngineWarmup({ timeoutMs: 12000 });
+                } catch {
+                    /* non-fatal */
+                }
                 const analysisGame = {
                     ...game,
                     boardState,

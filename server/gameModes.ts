@@ -2,7 +2,7 @@
 import { getGoLogic } from './goLogic.js';
 import { NO_CONTEST_MOVE_THRESHOLD, SPECIAL_GAME_MODES, PLAYFUL_GAME_MODES, STRATEGIC_ACTION_BUTTONS_EARLY, STRATEGIC_ACTION_BUTTONS_MID, STRATEGIC_ACTION_BUTTONS_LATE, PLAYFUL_ACTION_BUTTONS_EARLY, PLAYFUL_ACTION_BUTTONS_MID, PLAYFUL_ACTION_BUTTONS_LATE, RANDOM_DESCRIPTIONS, ALKKAGI_TURN_TIME_LIMIT, ALKKAGI_PLACEMENT_TIME_LIMIT, getScoringTurnLimitOptionsByBoardSize, PLAYFUL_AI_BATCH_STONE_INTERVAL_MS, MANNER_ACTION_BUTTON_CHOICE_COUNT } from '../constants';
 import * as types from '../types/index.js';
-import { analyzeGame, getScoringKataGoLimits } from './kataGoService.js';
+import { analyzeGame, getScoringKataGoLimits, requestKataGoEngineWarmup } from './kataGoService.js';
 import type { LiveGameSession, AppState, Negotiation, ActionButton, GameMode } from '../types/index.js';
 import { GameCategory } from '../types/enums.js';
 import { aiUserId, makeAiMove, getAiUser, getAiUserForGuildWar } from './aiPlayer.js';
@@ -212,12 +212,20 @@ function startScoringKataGoPrecomputeCore(
     finalizeHiddenStonesForScoring(snapshot);
     const scoringLim = getScoringKataGoLimits();
     let entry: ScoringPrecomputeEntry;
-    const promise = analyzeGame(snapshot, {
-        includePolicy: false,
-        includeOwnership: true,
-        maxVisits: scoringLim.maxVisits,
-        maxTimeSec: scoringLim.maxTimeSec,
-    })
+    // 유휴로 내려간 KataGo를 먼저 깨운 뒤 본 분석을 시작한다 (대기 체감 최소화).
+    const promise = (async () => {
+        try {
+            await requestKataGoEngineWarmup({ timeoutMs: 12000 });
+        } catch {
+            /* non-fatal */
+        }
+        return analyzeGame(snapshot, {
+            includePolicy: false,
+            includeOwnership: true,
+            maxVisits: scoringLim.maxVisits,
+            maxTimeSec: scoringLim.maxTimeSec,
+        });
+    })()
         .then(async (baseAnalysis) => {
             await broadcastScoringAnalysisWhenReady(game.id, baseAnalysis, entry);
             return baseAnalysis;
