@@ -31,11 +31,15 @@ describe('currency exchange posting fees / min diamonds', () => {
         expect(fees.diamondDeduct).toBe(1);
     });
 
-    it('waives fees for admin posting', () => {
-        const fees = computeCurrencyExchangePostingFees('diamonds', 10, 1_000_000_000, { waiveFees: true });
-        expect(fees.goldFee).toBe(0);
-        expect(fees.diamondFee).toBe(0);
-        expect(fees.diamondDeduct).toBe(10);
-        expect(fees.goldDeduct).toBe(0);
+    it('still allows explicit waiveFees for tooling, but normal posting always charges', () => {
+        const waived = computeCurrencyExchangePostingFees('diamonds', 100, 499_500, { waiveFees: true });
+        expect(waived.goldFee).toBe(0);
+        expect(waived.diamondFee).toBe(0);
+
+        const normal = computeCurrencyExchangePostingFees('diamonds', 100, 499_500);
+        expect(normal.diamondFee).toBe(10);
+        expect(normal.goldFee).toBe(49_950);
+        expect(normal.diamondDeduct).toBe(110);
+        expect(normal.goldDeduct).toBe(49_950);
     });
 });

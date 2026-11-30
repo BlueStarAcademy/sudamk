@@ -209,7 +209,6 @@ export async function handleCurrencyExchangeAction(
                 fromCurrency,
                 from,
                 to,
-                { waiveFees: !!user.isAdmin },
             );
             if ((user.gold ?? 0) < goldDeduct) {
                 return {

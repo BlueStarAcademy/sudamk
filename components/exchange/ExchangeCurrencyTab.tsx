@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CurrencyExchangeOrder, ServerAction, UserWithStatus } from '../../types.js';
 import type { HandleActionResult } from '../../types/api.js';
@@ -33,7 +33,6 @@ import {
     CURRENCY_EXCHANGE_INSTANT_MIN_DIAMONDS,
     CURRENCY_EXCHANGE_INSTANT_MIN_GOLD,
     CURRENCY_EXCHANGE_MAX_OPEN_ORDERS_PER_USER,
-    CURRENCY_EXCHANGE_MIN_DIAMONDS,
 } from '../../shared/constants/currencyExchange.js';
 import { formatWalletCurrencyAmount, formatWalletDiamonds } from '../../shared/utils/walletAmountDisplay.js';
 import { maxExchangeListPrice } from '../../shared/constants/numericLimits.js';
@@ -166,6 +165,8 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
     const [orderFromCurrency, setOrderFromCurrency] = useState<SaleCurrency>('gold');
     const [orderFromAmount, setOrderFromAmount] = useState('0');
     const [orderToAmount, setOrderToAmount] = useState('0');
+    /** 희망 환전금을 유저가 직접 고치면 true — 시세 갱신으로 덮어쓰지 않음 */
+    const orderToAmountManualRef = useRef(false);
     const [postOrderConfirmOpen, setPostOrderConfirmOpen] = useState(false);
     const [marketOrders, setMarketOrders] = useState<CurrencyExchangeOrder[]>([]);
     const [marketRateSnapshot, setMarketRateSnapshot] = useState<CurrencyExchangeMarketRateSnapshot | null>(null);
@@ -291,11 +292,8 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
     const orderFromParsed = useMemo(() => Math.max(0, Math.floor(Number(orderFromAmount) || 0)), [orderFromAmount]);
     const orderToParsed = useMemo(() => Math.max(0, Math.floor(Number(orderToAmount) || 0)), [orderToAmount]);
     const orderRegistrationFees = useMemo(
-        () =>
-            computeCurrencyExchangePostingFees(orderFromCurrency, orderFromParsed, orderToParsed, {
-                waiveFees: !!currentUser.isAdmin,
-            }),
-        [orderFromCurrency, orderFromParsed, orderToParsed, currentUser.isAdmin],
+        () => computeCurrencyExchangePostingFees(orderFromCurrency, orderFromParsed, orderToParsed),
+        [orderFromCurrency, orderFromParsed, orderToParsed],
     );
 
     const myOpenOrder = myOpenOrders[0] ?? null;
@@ -377,6 +375,7 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
     };
 
     const handleOrderFromCurrencyChange = (currency: SaleCurrency) => {
+        orderToAmountManualRef.current = false;
         setOrderFromCurrency(currency);
         setOrderFromAmount('0');
         setOrderToAmount('0');
@@ -397,15 +396,26 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
         [orderFromCurrency, orderMarketRate.goldPerDiamond, orderToCurrency],
     );
 
+    // 제공 수량이 있고 희망금을 수동 수정하지 않았다면, 평균 시세 로드/갱신 시 희망 환전금을 다시 맞춘다.
+    useEffect(() => {
+        if (orderToAmountManualRef.current) return;
+        const from = Math.max(0, Math.floor(Number(orderFromAmount) || 0));
+        if (from <= 0) return;
+        const next = computeOrderToAmountString(orderFromAmount);
+        setOrderToAmount((prev) => (prev === next ? prev : next));
+    }, [computeOrderToAmountString, orderFromAmount, orderMarketRate.goldPerDiamond]);
+
     const handleOrderFromAmountChange = (raw: string) => {
         const clamped = clampDigitsOnlyInputString(raw, {
             max: maxExchangeListPrice(orderFromCurrency),
         });
+        orderToAmountManualRef.current = false;
         setOrderFromAmount(clamped);
         setOrderToAmount(computeOrderToAmountString(clamped));
     };
 
     const handleOrderToAmountChange = (raw: string) => {
+        orderToAmountManualRef.current = true;
         setOrderToAmount(
             clampDigitsOnlyInputString(raw, {
                 max: maxExchangeListPrice(orderToCurrency),
@@ -449,6 +459,7 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
             payload: { fromCurrency: orderFromCurrency, fromAmount: from, toAmount: to },
         });
         if (ok) {
+            orderToAmountManualRef.current = false;
             setOrderFromAmount('0');
             setOrderToAmount('0');
             void refreshMarketOrders();
@@ -582,10 +593,6 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
         'border-slate-600/70 bg-gradient-to-b from-slate-700/70 to-slate-900/80 text-slate-300 hover:border-slate-400/80 hover:text-slate-100';
 
     const instantInputCurrency: SaleCurrency = instantDirection === 'gold_to_diamonds' ? 'gold' : 'diamonds';
-    const instantInputMin =
-        instantDirection === 'gold_to_diamonds'
-            ? CURRENCY_EXCHANGE_INSTANT_MIN_GOLD
-            : CURRENCY_EXCHANGE_INSTANT_MIN_DIAMONDS;
 
     return (
         <>
@@ -1004,12 +1011,6 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
                                             </span>
                                         </div>
                                     </div>
-                                    <p className={`mt-2 ${exchTy.metaLabel} text-slate-400`}>
-                                        {t('currency.inputAmountMinMax', {
-                                            min: formatCurrencyAmount(instantInputMin, instantInputCurrency),
-                                            max: formatCurrencyAmount(instantInputMax, instantInputCurrency),
-                                        })}
-                                    </p>
                                 </div>
                             </div>
 
@@ -1105,7 +1106,6 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
                     <div className={sidePanelClass}>
                         <SectionHeader
                             title={t('currency.postOrderTitle')}
-                            subtitle={t('currency.postOrderHint', { minDiamonds: CURRENCY_EXCHANGE_MIN_DIAMONDS })}
                             accent="amber"
                             titleClassName={exchTy.sectionTitle}
                         />
@@ -1300,9 +1300,6 @@ const ExchangeCurrencyTab: React.FC<ExchangeCurrencyTabProps> = ({
                                 >
                                     {t('currency.postOrder')}
                                 </Button>
-                                <p className={`${exchTy.metaLabel} text-center text-rose-300/80`}>
-                                    {t('currency.postOrderFeeHint', { minDiamonds: CURRENCY_EXCHANGE_MIN_DIAMONDS })}
-                                </p>
                             </div>
                         </div>
                     </div>
