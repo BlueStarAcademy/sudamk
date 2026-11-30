@@ -93,6 +93,7 @@ import type { ChessPieceType } from './types/index.js';
 import { buildPveItemActionClientSync } from './utils/pveItemClientSync.js';
 import { isPveAwaitingStartConfirmModal } from './utils/clientGameMergePolicy.js';
 import { replayStrategicBoardFromMoveHistory } from './utils/deferredWsBoardSnapshot.js';
+import { advancePostPlaceTurnLock } from './utils/postPlaceTurnLock.js';
 import {
     isEligibleForPveAiTurnStuckRecovery,
     isManuallyPausedAiGame,
@@ -819,8 +820,11 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
     const [isMoveInFlight, setIsMoveInFlight] = useState(false);
     /** 싱글/타워: 클라 착수는 setState 전에 동기적으로 막아야 같은 틱·연속 클릭으로 수순이 두 번 밀리지 않음 */
     const pveLocalStonePlacementLockRef = useRef(false);
+    const pveLocalStoneLockSawOpponentTurnRef = useRef(false);
     /** 전략·모험·길드전 등 온라인 AI 대국: 낙관적 착수~서버 PLACE_STONE 완료까지 동기적으로 중복 클릭 차단 */
     const strategicAiStoneLockRef = useRef(false);
+    /** 낙관 착수 직후 isMyTurn이 아직 true인 한 틱에 잠금이 풀리지 않도록, 상대 차례를 본 뒤에만 해제 */
+    const strategicAiStoneLockSawOpponentTurnRef = useRef(false);
     /** 체스 바둑: 기물 이동 HTTP가 끝나기 전 착수하면 서버 수순이 꼬이므로, 착수 전에만 대기한다(보드 클릭은 막지 않음). */
     const chessMoveFlightRef = useRef<Promise<unknown> | null>(null);
     /**
@@ -1454,9 +1458,10 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                 return reconciled.boardState;
             }
         }
-        // PVE(싱글/탑/모험/길드전): 서버에 실돌이 있으면 우선. 빈 격자만 오면 storage/리플레이로 넘어간다.
+        // PVE·대기실 AI: 서버에 실돌이 있으면 우선. 빈 격자만 오면 storage/리플레이로 넘어간다.
+        // (전략 AI는 수순 길이가 같을 때 sessionStorage를 쓰면 봇 돌이 한 수 늦게 보여 연타 착수가 열린다)
         if (
-            (isSinglePlayer || isTower || isAdventureGame || isGuildWarGame) &&
+            (isSinglePlayer || isTower || isAdventureGame || isGuildWarGame || !!session.isAiGame) &&
             session.boardState &&
             Array.isArray(session.boardState) &&
             session.boardState.length > 0 &&
@@ -1596,11 +1601,11 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                     ) {
                         return session.boardState;
                     }
-                    // 싱글/탑: 수순 길이가 같을 때는 서버 보드가 최종(포획·미사일 반영)인 경우가 많다.
+                    // 싱글/탑/전략 AI: 수순 길이가 같을 때는 서버 보드가 최종(포획·미사일·봇 응수 반영)인 경우가 많다.
                     // 계가/종료 직후에는 sessionStorage를 더 이상 덮어쓰지 않아(아래 useEffect), 저장분이 마지막 playing의 포획 반영 판이고
                     // 서버가 포석+수순만으로 재구성한 보드면 따낸 돌이 다시 보인다(튜토리얼 USER_UPDATE 등 한 번 더 동기화될 때 포함).
                     if (
-                        (isSinglePlayer || isTower || isAdventureGame || isGuildWarGame) &&
+                        (isSinglePlayer || isTower || isAdventureGame || isGuildWarGame || !!session.isAiGame) &&
                         serverMoveCount === storedMoveCount &&
                         session.boardState &&
                         Array.isArray(session.boardState) &&
@@ -2846,6 +2851,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
         lastAiMoveRef.current = null;
         setIsMoveInFlight(false);
         strategicAiStoneLockRef.current = false;
+        strategicAiStoneLockSawOpponentTurnRef.current = false;
         strategicPetHintBoardInputLockUntilHistoryLenRef.current = null;
 
         const isStrategicAiLobbyKick =
@@ -3273,20 +3279,32 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
 
     useEffect(() => releaseChessMoveSettle, [session.id, releaseChessMoveSettle]);
 
-    // 싱글/타워 클라 착수 직후: 실제로 내 턴이 돌아오기 전까지 빠른 연타를 막는다.
+    // 싱글/타워 클라 착수 직후: 상대 차례를 한 번 본 뒤에야 내 턴 복귀 시 잠금 해제 (연타로 한 수 더 두는 버그 방지)
     useEffect(() => {
         if (!pveLocalStonePlacementLockRef.current) return;
         const isGameOver = ['ended', 'no_contest', 'scoring'].includes(gameStatus);
-        if (!isMyTurn && !isGameOver) return;
-        pveLocalStonePlacementLockRef.current = false;
+        const next = advancePostPlaceTurnLock({
+            lockActive: true,
+            sawOpponentTurn: pveLocalStoneLockSawOpponentTurnRef.current,
+            isMyTurn,
+            isGameOver,
+        });
+        pveLocalStonePlacementLockRef.current = next.lockActive;
+        pveLocalStoneLockSawOpponentTurnRef.current = next.sawOpponentTurn;
     }, [isMyTurn, gameStatus, session.id]);
 
-    // 온라인 AI·페어 바둑 낙관적 착수: 서버 응답 전 잠금은 내 차례가 다시 올 때까지 유지
+    // 온라인 AI·페어: 낙관 착수 직후 isMyTurn이 아직 true인 틱에 잠금이 풀리면 봇 응수 전에 한 수 더 나간다.
     useEffect(() => {
         if (!strategicAiStoneLockRef.current) return;
         const isGameOver = ['ended', 'no_contest', 'scoring'].includes(gameStatus);
-        if (!isMyTurn && !isGameOver) return;
-        strategicAiStoneLockRef.current = false;
+        const next = advancePostPlaceTurnLock({
+            lockActive: true,
+            sawOpponentTurn: strategicAiStoneLockSawOpponentTurnRef.current,
+            isMyTurn,
+            isGameOver,
+        });
+        strategicAiStoneLockRef.current = next.lockActive;
+        strategicAiStoneLockSawOpponentTurnRef.current = next.sawOpponentTurn;
     }, [isMyTurn, gameStatus, session.id]);
 
     useEffect(() => {
@@ -3790,6 +3808,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                 const submitTowerHiddenPlacement = () => {
                     if (pveLocalStonePlacementLockRef.current) return;
                     pveLocalStonePlacementLockRef.current = true;
+                    pveLocalStoneLockSawOpponentTurnRef.current = false;
                     // 로컬 즉시 반영 (히든 표시 및 playing 전환)
                     handlers.handleAction({
                         type: 'TOWER_CLIENT_MOVE',
@@ -3824,6 +3843,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                         .then((res) => handleStrategicPetHintActionResult(res as StrategicPetHintActionResult | undefined))
                         .finally(() => {
                             pveLocalStonePlacementLockRef.current = false;
+                            pveLocalStoneLockSawOpponentTurnRef.current = false;
                         });
                     if (gameStatus === 'hidden_placing') audioService.stopScanBgm();
                 };
@@ -3872,6 +3892,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                 const submitSingleHiddenPlacement = () => {
                     if (pveLocalStonePlacementLockRef.current) return;
                     pveLocalStonePlacementLockRef.current = true;
+                    pveLocalStoneLockSawOpponentTurnRef.current = false;
                     handlers.handleAction({
                         type: 'SINGLE_PLAYER_CLIENT_MOVE',
                         payload: {
@@ -3902,6 +3923,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                         .then((res) => handleStrategicPetHintActionResult(res as StrategicPetHintActionResult | undefined))
                         .finally(() => {
                             pveLocalStonePlacementLockRef.current = false;
+                            pveLocalStoneLockSawOpponentTurnRef.current = false;
                         });
                     if (gameStatus === 'hidden_placing') audioService.stopScanBgm();
                 };
@@ -3915,6 +3937,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
             // 도전의 탑·싱글플레이 일반 착수: 클라이언트에서만 처리 (서버로 전송하지 않음)
             if (isTower || isSinglePlayer) {
                 pveLocalStonePlacementLockRef.current = true;
+                pveLocalStoneLockSawOpponentTurnRef.current = false;
                 // 클라이언트에서 직접 게임 상태 업데이트 (검증 없이 무조건 실행)
                 console.log(`[Game] ${isTower ? 'Tower' : 'Single player'} game - processing move client-side (no validation):`, { x, y, gameId, currentPlayer: myPlayerEnum });
                 
@@ -4086,6 +4109,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
             }
             if (isStrategicOnlinePlaceStone) {
                 strategicAiStoneLockRef.current = true;
+                strategicAiStoneLockSawOpponentTurnRef.current = false;
             }
             const isPairClassicOnline = isPairClassicGame(session.settings, mode);
             const optimisticAiStonePlace =
@@ -4156,6 +4180,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                             setIsMoveInFlight(false);
                             if (actionType === 'PLACE_STONE') {
                                 strategicAiStoneLockRef.current = false;
+                                strategicAiStoneLockSawOpponentTurnRef.current = false;
                                 strategicPetHintBoardInputLockUntilHistoryLenRef.current = null;
                             }
                             const err = String((res as { error: string }).error);
@@ -4438,6 +4463,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
             setIsMoveInFlight(true);
             if (isStrategicOnlinePlaceStoneConfirm) {
                 strategicAiStoneLockRef.current = true;
+                strategicAiStoneLockSawOpponentTurnRef.current = false;
             }
             const isPairClassicOnlineConfirm = isPairClassicGame(session.settings, mode);
             const optimisticAiStonePlaceConfirm =
@@ -4544,6 +4570,7 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
                         setIsMoveInFlight(false);
                         if (at === 'PLACE_STONE') {
                             strategicAiStoneLockRef.current = false;
+                            strategicAiStoneLockSawOpponentTurnRef.current = false;
                             strategicPetHintBoardInputLockUntilHistoryLenRef.current = null;
                         }
                         const err = String((res as { error: string }).error);
@@ -4848,7 +4875,9 @@ const Game: React.FC<GameComponentProps> = ({ session }) => {
         setIsBoardLocked(false);
         setLastReceivedServerRevision(session.serverRevision ?? 0);
         pveLocalStonePlacementLockRef.current = false;
+        pveLocalStoneLockSawOpponentTurnRef.current = false;
         strategicAiStoneLockRef.current = false;
+        strategicAiStoneLockSawOpponentTurnRef.current = false;
         chessMoveFlightRef.current = null;
         strategicPetHintBonusClaimKeyRef.current = null;
         strategicPetHintBoardInputLockUntilHistoryLenRef.current = null;
